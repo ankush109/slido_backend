@@ -1,11 +1,27 @@
 import { Server } from "socket.io";
+import crypto from "crypto";
+import { verifyToken } from "../utils/auth.js";
 
 export default class SocketManager {
   constructor(httpServer) {
     this.io = new Server(httpServer, {
       cors: {
-        origin: "*", // tighten in prod
+        origin: "*",
       },
+    });
+
+    this.io.use((socket, next) => {
+      const token = socket.handshake.auth?.token;
+      if (!token) return next(new Error("Unauthorized"));
+
+      try {
+        const payload = verifyToken(token);
+        console.log("✅ Socket JWT verified for userId:", payload);
+        socket.userId = payload.userId;
+        next();
+      } catch {
+        next(new Error("Invalid token"));
+      }
     });
 
     this.registerEvents();
@@ -13,7 +29,9 @@ export default class SocketManager {
 
   registerEvents() {
     this.io.on("connection", (socket) => {
-      console.log("🔌 Socket connected:", socket.id);
+      console.log("🔌 Socket connected:");
+      console.log("   socket.id:", socket.id);
+      console.log("   socket.userId (from JWT):", socket.userId);
 
       this.handleJoinRoom(socket);
       this.handleSendMessage(socket);
@@ -28,7 +46,7 @@ export default class SocketManager {
       socket.join(roomId);
 
       socket.to(roomId).emit("user-joined", {
-        userId: socket.id,
+        userId: socket.userId,
       });
     });
   }
@@ -41,11 +59,9 @@ export default class SocketManager {
         id: crypto.randomUUID(),
         roomId,
         message,
-        senderId: socket.id,
+        senderId: socket.userId,
         createdAt: new Date().toISOString(),
       };
-
-      // later → persist in DB here
 
       this.io.to(roomId).emit("receive-message", payload);
     });
@@ -53,11 +69,10 @@ export default class SocketManager {
 
   handleDisconnect(socket) {
     socket.on("disconnect", () => {
-      console.log("❌ Socket disconnected:", socket.id);
+      console.log("❌ Socket disconnected:", socket.userId, socket.id);
     });
   }
 
-  // 👉 Optional: emit from services/controllers
   emitToRoom(roomId, event, payload) {
     this.io.to(roomId).emit(event, payload);
   }
